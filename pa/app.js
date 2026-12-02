@@ -6,7 +6,7 @@
 // - 只在打开和下拉刷新时拉取；带 ETag 条件请求，没变化时 GitHub 返回 304，不下载也不算额度。
 (function () {
   "use strict";
-  var VERSION = "0.4.0";
+  var VERSION = "0.5.0";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -73,11 +73,11 @@
     return fetch("https://api.github.com/repos/" + cfg.repo + path, { headers: headers, cache: "no-store" });
   }
   // 公开仓库走 raw：不带令牌、不占 API 配额（未登录只有 60 次/小时，多刷几次就没了）
-  function raw(cfg, br, etag) {
+  function raw(cfg, br, etag, file) {
     var headers = { "Accept": "application/vnd.github.raw+json" };
     if (etag) headers["If-None-Match"] = etag;
     // 带一个时间戳参数：raw 的 CDN 会缓存旧文件，不带的话刚同步完手机还看到上一版
-    return fetch("https://raw.githubusercontent.com/" + cfg.repo + "/" + br + "/bundle.json?_=" + Date.now(),
+    return fetch("https://raw.githubusercontent.com/" + cfg.repo + "/" + br + "/" + (file || "bundle.json") + "?_=" + Date.now(),
                  { headers: headers, cache: "no-store" });
   }
   function apiError(r) {
@@ -611,9 +611,52 @@
     }, "");
   }
 
+
+  var bundleLive = null, liveFiles = [], liveBodies = {};
+
+  function applyLive() {
+    var pl = window.PaLive;
+    var pick = pl ? pl.pickLatest([bundleLive].concat(liveFiles)) : bundleLive;
+    var fresh = pick && (!pl || !pl.isStale(pick, Date.now()));
+    renderLive(fresh ? pick.projects : []);
+    if (window.PaGame) window.PaGame.update(pick, Date.now());
+  }
+
+  function fetchLiveFile(cfg, name, etag) {
+    var get = cfg.token
+      ? gh(cfg, "/contents/live.json?ref=" + encodeURIComponent(name), etag)
+      : raw(cfg, name, etag, "live.json");
+    return get.then(function (r) {
+      if (r.status === 304 || r.status === 404) return { status: r.status };
+      if (!r.ok) throw new Error(apiError(r));
+      return r.text().then(function (body) { return { status: 200, etag: r.headers.get("ETag"), body: body }; });
+    });
+  }
+
+  function refreshLive() {
+    var cfg = load(CFG_KEY, null);
+    if (!cfg) return Promise.resolve();
+    var names = cfg.branch ? [cfg.branch] : Object.keys(load(CACHE_KEY, {}));
+    return Promise.all(names.map(function (name) {
+      var old = liveBodies[name] || {};
+      return fetchLiveFile(cfg, name, old.etag).then(function (r) {
+        if (r.status === 200) liveBodies[name] = { etag: r.etag, body: r.body };
+        else if (r.status === 404) delete liveBodies[name];
+      }).catch(function () {});
+    })).then(function () {
+      return Promise.all(Object.keys(liveBodies).map(function (k) {
+        return decryptOne(cfg.key, liveBodies[k].body).catch(function () { return null; });
+      }));
+    }).then(function (lives) {
+      liveFiles = lives.filter(Boolean);
+      applyLive();
+    });
+  }
+
   function render(b) {
     searchIndex = (b.prompts || []).slice();
-    renderLive(b.live && b.live.projects);
+    bundleLive = b.live || null;
+    applyLive();
     var s = b.snapshot;
     var W = windows(s), t = W.since.today;
     kpis("t", W.today); kpis("w", W.week); kpis("m", W.month); kpis("y", W.year);
@@ -693,7 +736,7 @@
       : Promise.resolve();
     return fromCache.then(function () { return fetchAll(cfg); })
       .then(function (fresh) { return decryptAll(cfg, fresh); })
-      .then(function (bs) { render(merge(bs)); if (!/配对成功/.test($("banner").textContent)) banner(""); })
+      .then(function (bs) { render(merge(bs)); if (!/配对成功/.test($("banner").textContent)) banner(""); return refreshLive(); })
       .catch(function (e) {
         var offline = !navigator.onLine || /fetch|network|Load failed/i.test(String(e.message));
         banner(offline ? "离线：显示的是上次的数据" : e.message, !offline);
@@ -720,6 +763,7 @@
   $("version").textContent = "v" + VERSION;
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
+  if (typeof setInterval === "function") setInterval(function () { if (!document.hidden) refreshLive(); }, 30000);
   readPairing();
   refresh();
 
@@ -727,4 +771,5 @@
                   windows: windows, sumRange: sumRange, render: render, projectCard: projectCard };
   window.__pa.liveAlerts = liveAlerts;
   window.__pa.renderLive = renderLive;
+  window.__pa.applyLive = applyLive;
 })();

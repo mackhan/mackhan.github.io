@@ -158,8 +158,8 @@ var ce = appSource.indexOf("function render(b)");
 var liveCode = cs >= 0 && ce > cs ? appSource.slice(cs, ce) : "";
 check("app.js 抽出可单测纯函数 liveAlerts + 渲染 renderLive",
       liveCode.indexOf("function liveAlerts") >= 0 && liveCode.indexOf("function renderLive") >= 0);
-check("render() 调用 renderLive(b.live && b.live.projects)",
-      appSource.indexOf("renderLive(b.live && b.live.projects)") >= 0);
+check("render() 把 bundle 内的 live 交给 applyLive",
+      appSource.indexOf("bundleLive = b.live || null;") >= 0 && appSource.indexOf("applyLive();") >= 0);
 check("沿用既有 window.__pa 测试钩子暴露纯函数",
       appSource.indexOf("window.__pa = {") >= 0 && appSource.indexOf("window.__pa.liveAlerts = liveAlerts;") >= 0);
 check("横幅渲染代码无 innerHTML / 点击处理器 / 链接 / 按钮",
