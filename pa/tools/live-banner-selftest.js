@@ -154,12 +154,12 @@ check("横幅 DOM 文案不含禁用词", noForbidden(bannerHtml));
 check("横幅区未引入第三方脚本/外链", bannerHtml.indexOf("<script") < 0 && bannerHtml.indexOf("http") < 0);
 
 var cs = appSource.indexOf("var LIVE_LABEL");
-var ce = appSource.indexOf("function render(b)");
+var ce = appSource.indexOf("var liveEntries", cs);
 var liveCode = cs >= 0 && ce > cs ? appSource.slice(cs, ce) : "";
 check("app.js 抽出可单测纯函数 liveAlerts + 渲染 renderLive",
       liveCode.indexOf("function liveAlerts") >= 0 && liveCode.indexOf("function renderLive") >= 0);
-check("render() 把 bundle 内的 live 交给 applyLive",
-      appSource.indexOf("bundleLive = b.live || null;") >= 0 && appSource.indexOf("applyLive();") >= 0);
+check("归档渲染与实时横幅使用不同数据源",
+      !/\bb\.live\b/.test(appSource) && appSource.indexOf("renderLive(model.projects.map(") >= 0);
 check("沿用既有 window.__pa 测试钩子暴露纯函数",
       appSource.indexOf("window.__pa = {") >= 0 && appSource.indexOf("window.__pa.liveAlerts = liveAlerts;") >= 0);
 check("横幅渲染代码无 innerHTML / 点击处理器 / 链接 / 按钮",

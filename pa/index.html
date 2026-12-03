@@ -15,8 +15,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.5.0">
-<link rel="stylesheet" href="game.css?v=0.5.0">
+<link rel="stylesheet" href="style.css?v=0.5.1">
+<link rel="stylesheet" href="game.css?v=0.5.1">
 <title>PromptLedger 提示词账本</title>
 </head>
 <body>
@@ -125,35 +125,20 @@
       <ul class="projects" id="projects"></ul>
     </section>
 
-    <section id="tab-camp" class="tab" hidden>
-      <div class="camp-top"><span id="camp-sync"></span><label><input type="checkbox" id="camp-plain">关闭游戏化</label></div>
-      <p class="empty" id="camp-empty">还没有实时数据：在电脑托盘 App 里开启手机同步，并保持运行。</p>
-      <div id="camp-body" hidden>
-        <nav class="camp-roster" id="camp-roster" aria-label="项目列表"></nav>
-        <div class="stage" id="camp-stage" data-mode="rest" aria-live="polite">
-          <div class="sky"></div><div class="ground"></div>
-          <div class="actor hero" id="camp-hero" aria-hidden="true"></div>
-          <div class="actor monster" id="camp-monster" aria-hidden="true"></div>
-          <div class="actor fire" id="camp-fire" aria-hidden="true"></div>
-          <div class="bubble" id="camp-bubble" hidden></div>
-          <div class="hp" id="camp-hp" hidden><span id="camp-hp-fill"></span></div>
-          <div class="scene-tag" id="camp-tag"></div>
-        </div>
-        <div class="plain" id="camp-plain-box"><h2 id="camp-plain-title"></h2><p id="camp-plain-body"></p></div>
-        <section class="camp-box"><h2>真实依据<small>来自电脑采集</small></h2><dl id="camp-evidence"></dl><p class="camp-note" id="camp-note"></p></section>
-        <section class="camp-box" id="camp-game"><h2>养成数值<small>只记在这台设备上</small></h2>
-          <div class="lvl"><span>等级</span><strong id="camp-lv">1</strong></div>
-          <div class="xp"><span id="camp-xp-fill"></span></div>
-          <small id="camp-xp-text"></small>
-          <table class="xp-table">
-            <tr><td>任务经验（<span id="camp-x-size">M</span> 怪）</td><td id="camp-x-task"></td></tr>
-            <tr><td>今日 Token 经验</td><td id="camp-x-token"></td></tr>
-            <tr><td>休息值（陪伴）</td><td id="camp-x-rest"></td></tr>
-          </table>
-          <label class="camp-size">怪物大小（你来标注）<select id="camp-size"><option value="S">S</option><option value="M">M</option><option value="L">L</option></select></label>
-          <p class="camp-note">休息值不代表开发，也不提升等级。</p>
-        </section>
+    <section id="tab-camp" class="tab" aria-labelledby="camp-title" hidden>
+      <div class="camp-top">
+        <div><p class="camp-kicker">PROMPTLEDGER · 实时状态</p><h1 id="camp-title">三国营地</h1></div>
+        <label><input type="checkbox" id="camp-plain">简洁模式</label>
       </div>
+      <p class="camp-empty" id="camp-empty" role="status">正在读取配对设备的实时状态…</p>
+      <div class="camp-stage" id="camp-stage" hidden>
+        <div class="camp-stage-head"><p id="camp-count" role="status"></p></div>
+        <ul class="camp-roster" id="camp-roster" aria-label="营地项目"></ul>
+      </div>
+      <section class="camp-sources" id="camp-sources" aria-labelledby="camp-source-title" hidden>
+        <h2 id="camp-source-title">配对设备 · 状态时间（UTC+8）</h2>
+        <ul id="camp-devices"></ul>
+      </section>
     </section>
     <section id="tab-search" class="tab" hidden>
       <div class="searchbox">
@@ -182,10 +167,10 @@
     <span><a id="unpair" hidden>解除配对</a> <span id="version">v0.1.0</span></span>
   </footer>
 </div>
-<script src="idle-core.js?v=0.5.0"></script>
-<script src="live.js?v=0.5.0"></script>
-<script src="game-store.js?v=0.5.0"></script>
-<script src="game.js?v=0.5.0"></script>
-<script src="app.js?v=0.5.0"></script>
+<script src="idle-core.js?v=0.5.1"></script>
+<script src="live.js?v=0.5.1"></script>
+<script src="game-store.js?v=0.5.1"></script>
+<script src="game.js?v=0.5.1"></script>
+<script src="app.js?v=0.5.1"></script>
 </body>
 </html>

@@ -258,6 +258,11 @@ class RealContentTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.out)
 
+    def test_promptledger_pages_do_not_publish_test_tools(self):
+        self.assertTrue(os.path.isfile(os.path.join(self.dist, "pa", "index.html")))
+        self.assertTrue(os.path.isfile(os.path.join(self.dist, "pa", "live.js")))
+        self.assertFalse(os.path.lexists(os.path.join(self.dist, "pa", "tools")))
+
     def test_kvmini_has_real_downloads_and_privacy_page(self):
         site = json.load(open(os.path.join(self.root, "site.json"), encoding="utf-8"))
         kv = next(p for p in site["products"] if p["id"] == "kvmini")

@@ -2,11 +2,11 @@
 //
 // - 配对：扫电脑上的二维码 → 打开 …/pa/#p=<base64url({r: 仓库, t: 只读令牌, k: 密钥})>
 //   「#」后面的内容浏览器不会发给任何服务器；读到后存进本机 localStorage，并立刻从地址栏抹掉。
-// - 数据：仓库里每台电脑一个分支 dev-<设备名>，分支里只有一个 bundle.json（AES-256-GCM 密文）。
-// - 只在打开和下拉刷新时拉取；带 ETag 条件请求，没变化时 GitHub 返回 304，不下载也不算额度。
+// - 每台电脑使用 dev-<设备名> 分支；bundle.json 是归档，live.json 是实时状态，两者都为 AES-256-GCM 密文。
+// - 归档按打开和手动刷新拉取；实时状态只在页面前台每 30 秒轮询，支持 ETag。
 (function () {
   "use strict";
-  var VERSION = "0.5.0";
+  var VERSION = "0.5.1";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -612,51 +612,77 @@
   }
 
 
-  var bundleLive = null, liveFiles = [], liveBodies = {};
+  var liveEntries = [], liveRefresh = null, branchCache = null, liveStatus = "loading";
 
-  function applyLive() {
+  function applyLive(status) {
     var pl = window.PaLive;
-    var pick = pl ? pl.pickLatest([bundleLive].concat(liveFiles)) : bundleLive;
-    var fresh = pick && (!pl || !pl.isStale(pick, Date.now()));
-    renderLive(fresh ? pick.projects : []);
-    if (window.PaGame) window.PaGame.update(pick, Date.now());
+    if (!pl) return;
+    var model = pl.campModel(liveEntries, status, Date.now());
+    renderLive(model.projects.map(function (p) { return { project: p.display, state: p.state }; }));
+    if (window.PaGame) window.PaGame.update(model);
   }
 
-  function fetchLiveFile(cfg, name, etag) {
-    var get = cfg.token
-      ? gh(cfg, "/contents/live.json?ref=" + encodeURIComponent(name), etag)
-      : raw(cfg, name, etag, "live.json");
-    return get.then(function (r) {
-      if (r.status === 304 || r.status === 404) return { status: r.status };
+  function liveBranches(cfg) {
+    var pinned = /^dev-[\w.-]+$/.test(cfg.branch) ? [cfg.branch] : [];
+    var known = pinned.concat(liveEntries.map(function (e) { return e.branch; }), Object.keys(load(CACHE_KEY, {})));
+    function unique(names) { return Array.from(new Set(names.filter(function (n) { return /^dev-[\w.-]+$/.test(n); }))); }
+    if (!cfg.token && pinned.length) return Promise.resolve(pinned);
+    if (!cfg.token && branchCache && Date.now() < branchCache.until) return Promise.resolve(unique(known.concat(branchCache.names)));
+    return gh(cfg, "/branches?per_page=100").then(function (r) {
       if (!r.ok) throw new Error(apiError(r));
-      return r.text().then(function (body) { return { status: 200, etag: r.headers.get("ETag"), body: body }; });
+      return r.json();
+    }).then(function (branches) {
+      var names = unique(pinned.concat(branches.map(function (b) { return b.name; })));
+      branchCache = { names: names, until: Date.now() + 300000 };
+      return names;
+    }).catch(function (err) {
+      if (!cfg.token) branchCache = { names: [], until: Date.now() + 300000 };
+      return known.length ? unique(known) : Promise.reject(err);
     });
+  }
+
+  function fetchLiveEntry(cfg, name) {
+    var old = liveEntries.find(function (entry) { return entry.branch === name; }) || {};
+    function entry(status, live, etag) { return { branch: name, status: status, live: live, etag: etag }; }
+    var get = cfg.token
+      ? gh(cfg, "/contents/live.json?ref=" + encodeURIComponent(name), old.etag)
+      : raw(cfg, encodeURIComponent(name), old.etag, "live.json");
+    return get.then(function (r) {
+      if (r.status === 304 && old.live) return entry("fresh", old.live, old.etag);
+      if (r.status === 404) return entry("missing", old.live);
+      if (!r.ok) return entry("unreachable", old.live, old.etag);
+      return r.text().then(function (body) {
+        return Promise.resolve().then(function () { return decryptOne(cfg.key, body); }).then(function (live) {
+          if (!Array.isArray(live.projects) || window.PaLive.liveTimeMs(live) === null) return entry("invalid", old.live);
+          return entry("fresh", live, r.headers.get("ETag"));
+        }).catch(function () { return entry("invalid", old.live); });
+      });
+    }).catch(function () { return entry("unreachable", old.live, old.etag); });
   }
 
   function refreshLive() {
     var cfg = load(CFG_KEY, null);
-    if (!cfg) return Promise.resolve();
-    var names = cfg.branch ? [cfg.branch] : Object.keys(load(CACHE_KEY, {}));
-    return Promise.all(names.map(function (name) {
-      var old = liveBodies[name] || {};
-      return fetchLiveFile(cfg, name, old.etag).then(function (r) {
-        if (r.status === 200) liveBodies[name] = { etag: r.etag, body: r.body };
-        else if (r.status === 404) delete liveBodies[name];
-      }).catch(function () {});
-    })).then(function () {
-      return Promise.all(Object.keys(liveBodies).map(function (k) {
-        return decryptOne(cfg.key, liveBodies[k].body).catch(function () { return null; });
-      }));
-    }).then(function (lives) {
-      liveFiles = lives.filter(Boolean);
-      applyLive();
+    if (!cfg) { applyLive("unpaired"); return Promise.resolve(); }
+    if (navigator.onLine === false) { applyLive("offline"); return Promise.resolve(); }
+    var pl = window.PaLive;
+    if (pl && liveEntries.some(function (e) { return e.status === "fresh" && pl.isStale(e.live, Date.now()); })) applyLive(liveStatus);
+    if (liveRefresh) return liveRefresh;
+    liveRefresh = liveBranches(cfg).then(function (names) {
+      return Promise.all(names.map(function (name) { return fetchLiveEntry(cfg, name); }));
+    }).then(function (entries) {
+      liveEntries = entries;
+      liveStatus = entries.length ? "ready" : "no-devices";
+    }).catch(function () {
+      liveStatus = "unreachable";
+    }).then(function () {
+      liveRefresh = null;
+      applyLive(navigator.onLine === false ? "offline" : liveStatus);
     });
+    return liveRefresh;
   }
 
   function render(b) {
     searchIndex = (b.prompts || []).slice();
-    bundleLive = b.live || null;
-    applyLive();
     var s = b.snapshot;
     var W = windows(s), t = W.since.today;
     kpis("t", W.today); kpis("w", W.week); kpis("m", W.month); kpis("y", W.year);
@@ -714,7 +740,7 @@
 
     var t = new Date(b.built_at);
     var devs = b._devices ? b._devices.length + " 台电脑" : (b._device || "");
-    $("updated").textContent = "数据 " + t.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) +
+    $("updated").textContent = "归档时间 " + t.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) +
       (devs ? " · " + devs : "");
   }
 
@@ -728,7 +754,8 @@
   function refresh() {
     var cfg = load(CFG_KEY, null);
     showPaired(!!cfg);
-    if (!cfg) return Promise.resolve();
+    var live = refreshLive();
+    if (!cfg) return live;
     $("refresh").disabled = true;
     var cache = load(CACHE_KEY, {});
     var fromCache = Object.keys(cache).length
@@ -736,12 +763,12 @@
       : Promise.resolve();
     return fromCache.then(function () { return fetchAll(cfg); })
       .then(function (fresh) { return decryptAll(cfg, fresh); })
-      .then(function (bs) { render(merge(bs)); if (!/配对成功/.test($("banner").textContent)) banner(""); return refreshLive(); })
+      .then(function (bs) { render(merge(bs)); if (!/配对成功/.test($("banner").textContent)) banner(""); })
       .catch(function (e) {
-        var offline = !navigator.onLine || /fetch|network|Load failed/i.test(String(e.message));
-        banner(offline ? "离线：显示的是上次的数据" : e.message, !offline);
+        var offline = navigator.onLine === false || /fetch|network|Load failed/i.test(String(e.message));
+        banner(offline ? "离线：归档仅显示上次保存的数据" : e.message, !offline);
       })
-      .then(function () { $("refresh").disabled = false; });
+      .then(function () { $("refresh").disabled = false; return live; });
   }
 
   $("s-q").addEventListener("input", renderSearch);
@@ -760,10 +787,12 @@
     location.reload();
   };
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
+  window.addEventListener("offline", function () { if (load(CFG_KEY, null)) applyLive("offline"); });
+  window.addEventListener("online", function () { if (!document.hidden) refreshLive(); });
   $("version").textContent = "v" + VERSION;
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
-  if (typeof setInterval === "function") setInterval(function () { if (!document.hidden) refreshLive(); }, 30000);
+  if (typeof setInterval === "function") setInterval(function () { if (!document.hidden) return refreshLive(); }, 30000);
   readPairing();
   refresh();
 

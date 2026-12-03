@@ -53,8 +53,27 @@
     return new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
   }
 
+  var PRIORITY = { deciding: 0, waiting: 1, working: 2, active: 3, open: 4, off: 5 };
+  function campModel(entries, status, nowMs) {
+    var devices = [], projects = [];
+    entries.forEach(function (entry) {
+      var live = entry.live, ts = liveTimeMs(live) === null ? "" : live.ts;
+      var state = status === "offline" ? "offline" : entry.status;
+      if (state === "fresh" && isStale(live, nowMs)) state = "stale";
+      var label = (live && typeof live._device === "string" && live._device) || entry.branch.slice(4);
+      devices.push({ branch: entry.branch, label: label, ts: ts, status: state });
+      if (state !== "fresh") return;
+      normalizeProjects(live).forEach(function (p) {
+        p.device = label;
+        projects.push(p);
+      });
+    });
+    projects.sort(function (a, b) { return PRIORITY[a.state] - PRIORITY[b.state] || a.display.localeCompare(b.display); });
+    return { status: status, devices: devices, projects: projects };
+  }
+
   var api = { MAX_AGE_SEC: MAX_AGE_SEC, parseTs: parseTs, liveTimeMs: liveTimeMs, ageSec: ageSec, isStale: isStale,
-              pickLatest: pickLatest, normalizeProjects: normalizeProjects, dayKey: dayKey };
+              pickLatest: pickLatest, normalizeProjects: normalizeProjects, dayKey: dayKey, campModel: campModel };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PaLive = api;
 })(typeof window !== "undefined" ? window : this);

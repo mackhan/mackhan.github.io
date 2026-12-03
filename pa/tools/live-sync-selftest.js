@@ -55,19 +55,82 @@ function dummy() {
     apply: function () { return dummy(); }
   });
 }
-var win = { addEventListener: function () {}, scrollTo: function () {} };
+var updates = [], calls = [], listeners = {}, saved = {}, interval, urlResponder;
+var win = { addEventListener: function (k, f) { listeners[k] = f; }, scrollTo: function () {}, PaLive: L,
+  PaGame: { update: function (model) { updates.push(model); } } };
+var currentTime = Date.UTC(2026, 11, 2, 2, 5);
+class Clock extends Date { static now() { return currentTime; } }
 var sandbox = {
   window: win,
-  document: { getElementById: dummy, createElement: dummy, querySelectorAll: function () { return []; }, addEventListener: function () {} },
+  document: { hidden: false, getElementById: dummy, createElement: dummy,
+    querySelectorAll: function () { return []; }, addEventListener: function (k, f) { listeners[k] = f; } },
   location: { hash: "", pathname: "/pa/", search: "", reload: function () {} },
   history: { replaceState: function () {}, pushState: function () {}, back: function () {} },
-  localStorage: { getItem: function () { return null; }, setItem: function () {}, removeItem: function () {} },
-  navigator: {}, TextEncoder: TextEncoder, TextDecoder: TextDecoder, atob: atob,
-  crypto: require("crypto").webcrypto, fetch: function () { return Promise.resolve(); },
-  confirm: function () { return false; }, console: console, Promise: Promise, Date: Date
+  localStorage: { getItem: function (k) { return saved[k] || null; }, setItem: function (k, v) { saved[k] = v; }, removeItem: function () {} },
+  navigator: { onLine: true }, TextEncoder: TextEncoder, TextDecoder: TextDecoder, atob: atob,
+  crypto: require("crypto").webcrypto,
+  fetch: async function (url, opts) { calls.push([url, opts]); return urlResponder(url, opts); },
+  setInterval: function (fn, ms) { interval = { fn: fn, ms: ms }; },
+  confirm: function () { return false; }, console: console, Promise: Promise, Date: Clock
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8"), sandbox, { filename: "app.js" });
 var fx = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "sync-envelope-v1.json"), "utf8"));
+
+async function seal(live, device) {
+  const iv = sandbox.crypto.getRandomValues(new Uint8Array(12));
+  const key = await sandbox.crypto.subtle.importKey("raw", Buffer.from(fx.key, "base64url"), "AES-GCM", false, ["encrypt"]);
+  const ct = await sandbox.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv, additionalData: new TextEncoder().encode("prompt-archive/v1") },
+    key, new TextEncoder().encode(JSON.stringify(live)));
+  return JSON.stringify({ v: 1, alg: "AES-256-GCM", device: device, iv: Buffer.from(iv).toString("base64url"), ct: Buffer.from(ct).toString("base64url") });
+}
+function response(status, body, etag) {
+  return { status: status, ok: status >= 200 && status < 300, json: async () => body, text: async () => body,
+    headers: { get: () => etag } };
+}
+function latest() { return JSON.parse(JSON.stringify(updates.at(-1) || null)); }
+async function tick() { await interval.fn(); await new Promise(setImmediate); }
+async function transport() {
+  ok(latest() && latest().status === "unpaired", "未配对在营地给出原因，不请求任何数据");
+  eq(calls.length, 0);
+  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "fixture-not-a-real-token", key: fx.key });
+  var first = await seal({ ts: "2026-12-02 10:02", projects: [{ project: "A", state: "working" }, { project: "B", state: "waiting" }] }, "设备甲");
+  var second = await seal({ ts: "2026-12-02 10:01", projects: [{ project: "C", state: "deciding" }] }, "设备乙");
+  var old = await seal({ ts: "2026-12-02 09:50", projects: [{ project: "旧项目", state: "waiting" }] }, "设备旧");
+  var mode = 0;
+  urlResponder = function (url) {
+    if (url.includes("/branches?")) return response(200, ["dev-a", "dev-b", "dev-old", "dev-missing", "dev-invalid", "dev-unreachable"].map(name => ({ name })));
+    if (url.includes("dev-b")) return response(200, second, "b");
+    if (url.includes("dev-old")) return response(200, old, "old");
+    if (url.includes("dev-missing")) return response(404);
+    if (url.includes("dev-invalid")) return response(200, "{格式无效", "invalid");
+    if (url.includes("dev-unreachable")) throw new TypeError("Load failed");
+    if (mode === 2) throw new TypeError("Load failed");
+    return mode === 1 ? response(304) : response(200, first, "a");
+  };
+  eq(interval.ms, 30000, "前台 30 秒刷新独立实时文件");
+  sandbox.document.hidden = true;
+  await tick();
+  eq(calls.length, 0, "后台不请求");
+  sandbox.document.hidden = false;
+  await tick();
+  eq(latest().projects.map(p => p.name), ["C", "B", "A"], "等待优先，多个设备同屏，旧项目不冒充实时");
+  eq(latest().devices.map(d => d.status).sort(), ["fresh", "fresh", "invalid", "missing", "stale", "unreachable"], "每台设备独立显示原因");
+  ok(calls.some(c => c[0].includes("/contents/live.json?ref=dev-a")), "独立 live.json");
+  ok(calls.every(c => !c[0].includes("bundle.json")), "轮询不下载归档");
+  mode = 1;
+  await tick();
+  ok(calls.some(c => c[1].headers["If-None-Match"] === "a"), "发送真实 ETag");
+  eq(latest().projects.map(p => p.name), ["C", "B", "A"], "304 保留本次已确认的真实数据");
+  mode = 2;
+  await tick();
+  eq(latest().projects.map(p => p.name), ["C"], "拉取失败的设备立即退出实时提示，即使旧样本仍在有效期内");
+  eq(latest().devices.find(d => d.branch === "dev-a").ts, "2026-12-02 10:02", "仍标出最后有效状态时间");
+  sandbox.navigator.onLine = false;
+  listeners.offline();
+  eq(latest().status, "offline");
+  eq(latest().projects, [], "系统离线立即清除全场实时反馈");
+  ok(!Object.keys(saved).some(k => k !== "pa.cfg"), "实时数据不写入持久缓存");
+}
 
 win.__pa.decryptOne(fx.key, JSON.stringify(fx.envelope)).then(function (plain) {
   eq(plain._device, "mac-test");
@@ -77,6 +140,6 @@ win.__pa.decryptOne(fx.key, JSON.stringify(fx.envelope)).then(function (plain) {
   var tampered = JSON.parse(JSON.stringify(fx.envelope));
   tampered.ct = tampered.ct.slice(0, -4) + "AAAA";
   return win.__pa.decryptOne(fx.key, JSON.stringify(tampered)).then(function () { ok(false, "篡改必须失败"); }, function (e) { ok(/解密失败/.test(e.message)); });
-}).then(function () {
+}).then(transport).then(function () {
   console.log("live-sync: " + passed + " assertions passed");
 }).catch(function (e) { console.error(e); process.exit(1); });

@@ -454,8 +454,9 @@ def build(root=ROOT, out=None):
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, "changelog"))
     shutil.copytree(os.path.join(root, "assets"), os.path.join(out, "assets"))
-    if os.path.isdir(os.path.join(root, "pa")):   # Prompt Archive 手机端（纯静态，原样发布到 /pa/）
-        shutil.copytree(os.path.join(root, "pa"), os.path.join(out, "pa"))
+    if os.path.isdir(os.path.join(root, "pa")):
+        shutil.copytree(os.path.join(root, "pa"), os.path.join(out, "pa"),
+                        ignore=shutil.ignore_patterns("tools", ".playwright-cli", ".DS_Store"))
     open(os.path.join(out, ".nojekyll"), "w").close()
     static = os.path.join(root, "content", "static")
     if os.path.isdir(static):   # 原样发布的静态页（隐私政策等），不得覆盖生成的页面

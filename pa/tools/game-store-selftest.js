@@ -66,4 +66,40 @@ var res = S.stepAll(all, [todo(1), { name: "Z", state: "open", tasks: null }], T
 eq(Object.keys(res).sort(), ["P", "Z"]);
 ok(C.level(all.games.P.xp).level === 1);
 
-console.log("game-store: " + passed + " assertions passed");
+var fs = require("fs"), vm = require("vm"), path = require("path");
+var nodes = {};
+function node() {
+  return {
+    textContent: "", children: [], dataset: {}, hidden: false,
+    setAttribute: function () {}, addEventListener: function () {},
+    appendChild: function (c) { this.children.push(c); return c; },
+    replaceChildren: function () { this.children = Array.from(arguments); }
+  };
+}
+function text(n) { return n.textContent + n.children.map(text).join(" "); }
+var win = { IdleCore: C, PaGameStore: S, PaLive: require("../live.js") };
+var writes = 0;
+var game = fs.readFileSync(path.join(__dirname, "..", "game.js"), "utf8");
+vm.runInNewContext(game, { window: win, localStorage: { getItem: function () { return null; }, setItem: function () { writes++; } },
+  document: { getElementById: function (id) { return nodes[id] || (nodes[id] = node()); }, createElement: node, createElementNS: node } });
+win.PaGame.update({ status: "ready", devices: [
+  { branch: "dev-test", label: "测试电脑", status: "fresh", ts: "2026-12-02 10:00" },
+  { branch: "dev-old", label: "旧电脑", status: "stale", ts: "2026-12-02 09:00" },
+  { branch: "dev-blank", label: "缺文件电脑", status: "missing", ts: "" }
+], projects: [
+  { name: "wait", display: "待回复项目", state: "waiting", device: "测试电脑", tasks: null },
+  { name: "real", display: "有清单项目", state: "working", device: "测试电脑", tasks: { done: 2, total: 5, current: "检查" } },
+  { name: "empty", display: "无清单项目", state: "working", device: "测试电脑", tasks: { kind: "activity", rounds: 4 } }
+] }, T0);
+var scene = nodes["camp-roster"] || node();
+eq(scene.children.length, 3, "营地同时渲染所有项目，无需选择项目");
+eq(scene.children[0].dataset.state, "waiting", "等待项目高亮");
+ok(text(scene.children[1]).includes("清单 2/5"), "显示实际清单完成数");
+ok(text(scene.children[2]).includes("今日 4 轮") && text(scene.children[2]).includes("暂无可验证清单"), "活动轮次不当作完成项");
+ok(text(nodes["camp-devices"]).includes("已过期") && text(nodes["camp-devices"]).includes("缺少实时文件"), "不同设备分别标出原因");
+ok(text(nodes["camp-devices"]).includes("状态时间 2026-12-02 09:00"), "不把状态时间写成归档时间");
+win.PaGame.update({ status: "offline", devices: [], projects: [] });
+eq(scene.children.length, 0, "离线不执行或显示实时角色");
+ok(text(nodes["camp-empty"]).includes("离线"), "离线空状态有原因");
+eq(writes, 0, "营地不根据轮询伪造奖励或记录本地项目进度");
+console.log("game-store and camp: " + passed + " assertions passed");
