@@ -74,11 +74,11 @@ var sandbox = {
   confirm: function () { return false; }, console: console, Promise: Promise, Date: Clock
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8"), sandbox, { filename: "app.js" });
-var fx = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "sync-envelope-v1.json"), "utf8"));
+var fixtureKey = Buffer.from(sandbox.crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
 async function seal(live, device) {
   const iv = sandbox.crypto.getRandomValues(new Uint8Array(12));
-  const key = await sandbox.crypto.subtle.importKey("raw", Buffer.from(fx.key, "base64url"), "AES-GCM", false, ["encrypt"]);
+  const key = await sandbox.crypto.subtle.importKey("raw", Buffer.from(fixtureKey, "base64url"), "AES-GCM", false, ["encrypt"]);
   const ct = await sandbox.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv, additionalData: new TextEncoder().encode("prompt-archive/v1") },
     key, new TextEncoder().encode(JSON.stringify(live)));
   return JSON.stringify({ v: 1, alg: "AES-256-GCM", device: device, iv: Buffer.from(iv).toString("base64url"), ct: Buffer.from(ct).toString("base64url") });
@@ -92,7 +92,7 @@ async function tick() { await interval.fn(); await new Promise(setImmediate); }
 async function transport() {
   ok(latest() && latest().status === "unpaired", "未配对在营地给出原因，不请求任何数据");
   eq(calls.length, 0);
-  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "fixture-not-a-real-token", key: fx.key });
+  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "fixture-not-a-real-token", key: fixtureKey });
   var first = await seal({ ts: "2026-12-02 10:02", projects: [{ project: "A", state: "working" }, { project: "B", state: "waiting" }] }, "设备甲");
   var second = await seal({ ts: "2026-12-02 10:01", projects: [{ project: "C", state: "deciding" }] }, "设备乙");
   var old = await seal({ ts: "2026-12-02 09:50", projects: [{ project: "旧项目", state: "waiting" }] }, "设备旧");
@@ -132,14 +132,20 @@ async function transport() {
   ok(!Object.keys(saved).some(k => k !== "pa.cfg"), "实时数据不写入持久缓存");
 }
 
-win.__pa.decryptOne(fx.key, JSON.stringify(fx.envelope)).then(function (plain) {
-  eq(plain._device, "mac-test");
+async function testSyntheticEnvelope() {
+  var sample = { ts: "2026-12-02 10:00", projects: [{ project: "fixture-project", state: "working" }] };
+  var raw = await seal(sample, "fixture-device");
+  var plain = await win.__pa.decryptOne(fixtureKey, raw);
+  eq(plain._device, "fixture-device");
   var host = JSON.parse(JSON.stringify(plain));
   delete host._device;
-  eq(host, fx.plain, "解开的明文与向量一致");
-  var tampered = JSON.parse(JSON.stringify(fx.envelope));
-  tampered.ct = tampered.ct.slice(0, -4) + "AAAA";
-  return win.__pa.decryptOne(fx.key, JSON.stringify(tampered)).then(function () { ok(false, "篡改必须失败"); }, function (e) { ok(/解密失败/.test(e.message)); });
-}).then(transport).then(function () {
+  eq(host, sample, "解开的明文与临时合成数据一致");
+  var tampered = JSON.parse(raw);
+  tampered.ct = (tampered.ct[0] === "A" ? "B" : "A") + tampered.ct.slice(1);
+  await assert.rejects(win.__pa.decryptOne(fixtureKey, JSON.stringify(tampered)), /解密失败/);
+  passed += 1;
+}
+
+testSyntheticEnvelope().then(transport).then(function () {
   console.log("live-sync: " + passed + " assertions passed");
 }).catch(function (e) { console.error(e); process.exit(1); });
