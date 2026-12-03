@@ -393,8 +393,38 @@ def load_changelogs(cdir, prods):
     return by_p
 
 
+def load_android_releases(root):
+    source = os.path.join(root, "content", "android-releases")
+    manifests = {}
+    apps = {"rokid-douyin": "com.mackhan.glassweb", "rokid-hongguo": "com.mackhan.rokid.hongguo"}
+    release_part = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+    release_url = rf"https://github\.com/mackhan/{release_part}/releases/download/{release_part}/{release_part}\.apk"
+    for slug, package in apps.items():
+        path = os.path.join(source, slug + ".json")
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read(8193)
+            if len(data) > 8192:
+                raise ValueError("清单超过 8 KiB")
+            info = json.loads(data.decode("utf-8"))
+            if not isinstance(info, dict) or set(info) != {"packageName", "versionCode", "versionName", "url"}:
+                raise ValueError("清单字段不匹配")
+            code, name, url = info["versionCode"], info["versionName"], info["url"]
+            if (info["packageName"] != package or type(code) is not int or not 1 <= code <= 2_100_000_000
+                    or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,23}", name)
+                    or not isinstance(url, str) or not re.fullmatch(release_url, url)):
+                raise ValueError("包名、版本或 Release 地址无效")
+        except (OSError, ValueError) as ex:
+            raise ChangelogError(f"content/android-releases/{slug}.json: {ex}") from ex
+        manifests[slug] = info
+    return manifests
+
+
 def build(root=ROOT, out=None):
     out = out or os.path.join(root, "dist")
+    android_releases = load_android_releases(root)
     with open(os.path.join(root, "site.json"), encoding="utf-8") as f:
         site = json.load(f)
     site["_built"] = datetime.date.today().isoformat()
@@ -516,6 +546,10 @@ def build(root=ROOT, out=None):
         write(os.path.join(out, "updates", pid, "changelog.json"),
               json.dumps({"product": pid, "latest": rs[0]["version"] if rs else None,
                           "releases": [strip(r) for r in rs]}, ensure_ascii=False, indent=1))
+    for slug, info in android_releases.items():
+        directory = os.path.join(out, "updates", slug)
+        os.makedirs(directory, exist_ok=True)
+        write(os.path.join(directory, "latest.json"), json.dumps(info, indent=2) + "\n")
     write(os.path.join(out, "updates", "all.json"),
           json.dumps({"site_version": site["site_version"],
                       "products": {pid: (rs[0]["version"] if rs else None) for pid, rs in by_lang["zh"].items()}},

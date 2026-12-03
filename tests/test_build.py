@@ -139,6 +139,34 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(open(os.path.join(out, "KVMini", "privacy-policy", "index.html"), encoding="utf-8").read(),
                          "<html>privacy</html>")
 
+    def test_android_release_manifests_publish_without_changing_changelogs(self):
+        source = os.path.join(self.tmp, "content", "android-releases")
+        os.makedirs(source)
+        updates = {"rokid-douyin": "com.mackhan.glassweb", "rokid-hongguo": "com.mackhan.rokid.hongguo"}
+        for slug, package in updates.items():
+            manifest = {"packageName": package, "versionCode": 10, "versionName": "1.0.0",
+                        "url": "https://github.com/mackhan/example/releases/download/v1/app.apk"}
+            with open(os.path.join(source, slug + ".json"), "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+        out = build.build(self.tmp)
+        for slug, package in updates.items():
+            with open(os.path.join(out, "updates", slug, "latest.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["packageName"], package)
+        self.assertTrue(os.path.isfile(os.path.join(out, "updates", "a", "changelog.json")))
+
+    def test_android_manifest_must_match_its_app_and_publisher(self):
+        source = os.path.join(self.tmp, "content", "android-releases")
+        os.makedirs(source)
+        manifest = {"packageName": "com.mackhan.glassweb", "versionCode": 10, "versionName": "1.0.0",
+                    "url": "https://github.com/mackhan/example/releases/download/v1/app.apk"}
+        for field, bad in (("packageName", "com.mackhan.rokid.hongguo"), ("versionCode", True),
+                           ("url", "https://github.com/other/example/releases/download/v1/app.apk")):
+            with self.subTest(field=field):
+                with open(os.path.join(source, "rokid-douyin.json"), "w", encoding="utf-8") as f:
+                    json.dump(dict(manifest, **{field: bad}), f)
+                with self.assertRaisesRegex(build.ChangelogError, "rokid-douyin"):
+                    build.build(self.tmp)
+
     def test_static_pages_cannot_overwrite_generated_ones(self):
         d = os.path.join(self.tmp, "content", "static", "changelog")
         os.makedirs(d)
