@@ -56,17 +56,37 @@ function dummy() {
   });
 }
 var updates = [], calls = [], listeners = {}, saved = {}, interval, urlResponder;
+var ids = {}, archiveWrites = 0, archiveQuotaExceeded = false;
+function node() {
+  return { textContent: "", style: {}, children: [], classList: { toggle: function () {} },
+    replaceChildren: function () { this.children = []; }, appendChild: function (child) { this.children.push(child); },
+    addEventListener: function (name, handler) { this[name] = handler; } };
+}
+function element(id) {
+  if (!ids[id]) ids[id] = node();
+  return ids[id];
+}
 var win = { addEventListener: function (k, f) { listeners[k] = f; }, scrollTo: function () {}, PaLive: L,
   PaGame: { update: function (model) { updates.push(model); } } };
 var currentTime = Date.UTC(2026, 11, 2, 2, 5);
 class Clock extends Date { static now() { return currentTime; } }
 var sandbox = {
   window: win,
-  document: { hidden: false, getElementById: dummy, createElement: dummy,
+  document: { hidden: false, getElementById: element, createElement: node,
     querySelectorAll: function () { return []; }, addEventListener: function (k, f) { listeners[k] = f; } },
   location: { hash: "", pathname: "/pa/", search: "", reload: function () {} },
   history: { replaceState: function () {}, pushState: function () {}, back: function () {} },
-  localStorage: { getItem: function (k) { return saved[k] || null; }, setItem: function (k, v) { saved[k] = v; }, removeItem: function () {} },
+  localStorage: {
+    getItem: function (k) { return saved[k] || null; },
+    setItem: function (k, v) {
+      if (k === "pa.cache") {
+        archiveWrites += 1;
+        if (archiveQuotaExceeded) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      saved[k] = v;
+    },
+    removeItem: function (k) { delete saved[k]; }
+  },
   navigator: { onLine: true }, TextEncoder: TextEncoder, TextDecoder: TextDecoder, atob: atob,
   crypto: require("crypto").webcrypto,
   fetch: async function (url, opts) { calls.push([url, opts]); return urlResponder(url, opts); },
@@ -146,6 +166,112 @@ async function testSyntheticEnvelope() {
   passed += 1;
 }
 
-testSyntheticEnvelope().then(transport).then(function () {
+async function testArchiveWhenStorageIsFull() {
+  var pairing = JSON.stringify({ repo: "fixture/repo", token: "", key: fixtureKey, branch: "dev-a" });
+  saved["pa.cfg"] = pairing;
+  saved["pa.cache"] = "{}";
+  sandbox.navigator.onLine = true;
+  function resource(letter) { return "pa-v1-" + letter.repeat(24) + ".json"; }
+  var day = "2026-12-02", doc = resource("a"), search = resource("b");
+  var newDoc = resource("c"), newSearch1 = resource("d"), newSearch2 = resource("e");
+  function archive(tokens, file, index) {
+    var data = { built_at: day + "T02:00:00Z", snapshot: { today_date: day,
+      days: [{ day: day, total_tokens: tokens }], last7: [] }, reports: [], manuals: [] };
+    if (file) Object.assign(data, { kind: "pa-summary-v1", search: index,
+      manuals: [{ project: "示例", name: "项目手册", resource: file }] });
+    return seal(data, "fixture-device");
+  }
+  var first = await archive(1234, doc, [search]), second = await archive(1234, newDoc, [newSearch1, newSearch2]);
+  var legacy = await archive(2345);
+  var docBody = await seal({ kind: "pa-doc-v1", resource: newDoc, markdown: "# 示例文档正文" }, "fixture-device");
+  var searchBody = await seal({ kind: "pa-search-v1", resource: newSearch1, prompts: [] }, "fixture-device");
+  var secondSearchBody = await seal({ kind: "pa-search-v1", resource: newSearch2,
+    prompts: [{ t: "合成提示词可检索", d: day, p: "示例" }] }, "fixture-device");
+  var mode = 200, latest = false, overwritten = false;
+  var firstSha = "1".repeat(40), secondSha = "2".repeat(40), legacySha = "3".repeat(40);
+  urlResponder = function (url) {
+    if (url.includes("/live.json")) return response(404);
+    if (url.includes(doc) || url.includes(search)) return response(404);
+    if (url.includes(newDoc)) return response(200, docBody);
+    if (url.includes(newSearch1)) return response(200, searchBody);
+    if (url.includes(newSearch2)) return response(200, secondSearchBody);
+    if (url.includes("/git/trees/dev-a")) {
+      if (mode === 403) return response(403);
+      var tree = [];
+      if (mode !== 404) tree.push({ path: "summary.json", type: "blob", sha: latest ? secondSha : firstSha });
+      if (overwritten || mode === 404) tree.push({ path: "bundle.json", type: "blob", sha: legacySha });
+      return response(200, { tree: tree });
+    }
+    if (url.includes("/git/blobs/" + firstSha)) return response(200, first);
+    if (url.includes("/git/blobs/" + secondSha)) return response(200, second);
+    if (url.includes("/git/blobs/" + legacySha)) return response(200, legacy);
+    if (url.includes("/summary.json")) return response(200, latest ? second : first);
+    if (url.includes("/bundle.json")) return response(200, legacy);
+    throw Error("意外请求 " + url);
+  };
+  archiveQuotaExceeded = true;
+  var start = calls.length;
+  await ids.refresh.onclick();
+  eq(element("t-tokens").textContent, "1234", "浏览器配额耗尽时首屏仍显示摘要");
+  eq(calls.slice(start).filter(c => !c[0].includes("live.json")).map(c => c[0].split("/").at(-1)), ["dev-a", firstSha], "首屏只读设备树和摘要，不下载整包、正文或搜索索引");
+  eq(archiveWrites, 0, "不会写入完整归档");
+  eq(saved["pa.cache"], undefined, "确认在线可用后移除旧归档缓存");
+  eq(saved["pa.cfg"], pairing, "配对不变");
+  start = calls.length;
+  await ids.refresh.onclick();
+  ok(!calls.slice(start).some(c => c[0].includes("/git/blobs/")), "摘要 SHA 不变时同页不重下密文");
+  eq(ids.banner.hidden, true, "无变化不显示同步错误");
+  latest = true;
+  await ids.manuals.children[0].onclick();
+  ok(ids["reader-body"].innerHTML.includes("示例文档正文"), "旧正文失效后自动定位当前正文");
+  element("s-q").value = "合成提示";
+  await ids["s-q"].input();
+  eq(ids["s-results"].children[0].children[0].textContent, "合成提示词可检索", "旧索引失效后重取新分片");
+  start = calls.length;
+  mode = 403;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "1234", "在线失败不擦掉已显示内容");
+  ok(!calls.slice(start).some(c => c[0].includes(legacySha)), "权限错误不回退旧格式");
+  mode = 200;
+  overwritten = true;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "2345", "旧桌面覆盖后即使旧摘要仍在也显示新归档");
+  overwritten = false;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "1234", "新桌面重新发布后恢复摘要模式");
+  mode = 404;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "2345", "旧桌面只提供整包时仍能显示");
+  eq(archiveWrites, 0);
+}
+
+async function testSlowLegacyDeviceDoesNotBlockOverview() {
+  var day = "2026-12-02", summarySha = "4".repeat(40), legacySha = "5".repeat(40);
+  var summary = await seal({ kind: "pa-summary-v1", built_at: day + "T02:00:00Z", snapshot: {
+    today_date: day, days: [{ day: day, total_tokens: 1234 }], last7: [] }, manuals: [], reports: [] }, "新版设备");
+  var legacy = await seal({ built_at: day + "T01:00:00Z", snapshot: { today_date: day,
+    today: { total_tokens: 100 }, last7: [], clients: { today: [] } }, manuals: [], reports: [] }, "旧版设备");
+  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "", key: fixtureKey });
+  var finish;
+  urlResponder = function (url) {
+    if (url.includes("/live.json")) return response(404);
+    if (url.includes("/branches?")) return response(200, [{ name: "dev-new" }, { name: "dev-old" }]);
+    if (url.includes("/git/trees/dev-new")) return response(200, { tree: [{ path: "summary.json", type: "blob", sha: summarySha }] });
+    if (url.includes("/git/trees/dev-old")) return response(200, { tree: [{ path: "bundle.json", type: "blob", sha: legacySha }] });
+    if (url.includes(summarySha)) return response(200, summary);
+    if (url.includes(legacySha)) return new Promise(function (resolve) { finish = function () { resolve(response(200, legacy)); }; });
+    throw Error("意外请求 " + url);
+  };
+  var refreshing = ids.refresh.onclick();
+  for (var i = 0; i < 100 && ids["t-tokens"].textContent !== "1234"; i++) await new Promise(function (r) { setTimeout(r, 2); });
+  eq(ids["t-tokens"].textContent, "1234", "慢旧包未返回时先显示已解开的摘要");
+  ok(ids.banner.textContent.includes("加载"), "部分结果注明其他设备仍在加载");
+  finish();
+  await refreshing;
+  eq(ids["t-tokens"].textContent, "1234", "不把无明细的旧统计误加入明细汇总");
+  ok(ids.banner.textContent.includes("未计入"), "口径不完整需明确标识");
+}
+
+testSyntheticEnvelope().then(transport).then(testArchiveWhenStorageIsFull).then(testSlowLegacyDeviceDoesNotBlockOverview).then(function () {
   console.log("live-sync: " + passed + " assertions passed");
 }).catch(function (e) { console.error(e); process.exit(1); });

@@ -6,7 +6,7 @@
 // - 归档按打开和手动刷新拉取；实时状态只在页面前台每 30 秒轮询，支持 ETag。
 (function () {
   "use strict";
-  var VERSION = "0.5.1";
+  var VERSION = "0.5.2";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -66,11 +66,11 @@
   }
 
   // ---------- 拉取与解密 ----------
-  function gh(cfg, path, etag) {
-    var headers = { "Accept": "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28" };
+  function gh(cfg, path, etag, accept, signal) {
+    var headers = { "Accept": accept || "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28" };
     if (cfg.token) headers["Authorization"] = "Bearer " + cfg.token;
     if (etag) headers["If-None-Match"] = etag;
-    return fetch("https://api.github.com/repos/" + cfg.repo + path, { headers: headers, cache: "no-store" });
+    return fetch("https://api.github.com/repos/" + cfg.repo + path, { headers: headers, cache: "no-store", signal: signal });
   }
   // 公开仓库走 raw：不带令牌、不占 API 配额（未登录只有 60 次/小时，多刷几次就没了）
   function raw(cfg, br, etag, file) {
@@ -86,33 +86,76 @@
     return "GitHub 返回 " + r.status;
   }
 
-  function fetchAll(cfg) {
-    var cache = load(CACHE_KEY, {});
-    var listed = cfg.branch ? Promise.resolve([{ name: cfg.branch }])
-      : gh(cfg, "/branches?per_page=100").then(function (r) {
-          if (!r.ok) throw new Error(apiError(r));
-          return r.json();
-        });
-    return listed.then(function (branches) {
-      var names = branches.map(function (b) { return b.name; }).filter(function (n) { return /^dev-/.test(n); });
-      if (!names.length) throw new Error("仓库里还没有数据：在电脑托盘 App 的设置里点「立即同步」");
-      return Promise.all(names.map(function (name) {
-        var c = cache[name] || {};
-        var get = cfg.token
-          ? gh(cfg, "/contents/bundle.json?ref=" + encodeURIComponent(name), c.etag)
-          : raw(cfg, name, c.etag);
-        return get.then(function (r) {
-          if (r.status === 304 && c.body) return c;
-          if (!r.ok) throw new Error(apiError(r));
-          return r.text().then(function (body) { return { etag: r.headers.get("ETag"), body: body }; });
-        }).then(function (entry) { return [name, entry]; });
-      }));
-    }).then(function (pairs) {
-      var next = {};
-      pairs.forEach(function (p) { next[p[0]] = p[1]; });
-      save(CACHE_KEY, next);
-      return next;
+  function pairingId(cfg) { return cfg ? JSON.stringify([cfg.repo, cfg.token, cfg.key, cfg.branch]) : ""; }
+  function currentPairing(cfg) { return pairingId(cfg) === pairingId(load(CFG_KEY, null)); }
+
+  function archiveRequest(cfg, branch, file, etag) {
+    var ref = encodeURIComponent(branch);
+    return cfg.token ? gh(cfg, "/contents/" + file + "?ref=" + ref, etag) : raw(cfg, ref, etag, file);
+  }
+  function resourceName(file) { return typeof file === "string" && /^pa-v1-[a-f0-9]{24}\.json$/.test(file); }
+  async function fetchResource(ref, kind) {
+    var cfg = load(CFG_KEY, null);
+    if (!cfg || pairingId(cfg) !== ref.pairing || !resourceName(ref.file)) throw new Error("同步资料已更换，请刷新后重试");
+    var r = await archiveRequest(cfg, ref.branch, ref.file);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(apiError(r));
+    var data = await decryptOne(cfg.key, await r.text());
+    if (data.kind !== kind || data.resource !== ref.file || !currentPairing(cfg)) throw new Error("同步资料不匹配，请刷新后重试");
+    return data;
+  }
+  async function fetchArchive(cfg, branch, old) {
+    var signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined;
+    var r = await gh(cfg, "/git/trees/" + encodeURIComponent(branch), null, "application/vnd.github+json", signal);
+    if (!r.ok) throw new Error(apiError(r));
+    var tree = await r.json();
+    if (tree.truncated || !Array.isArray(tree.tree)) throw new Error("同步目录不完整");
+    function oid(file) {
+      var entry = tree.tree.find(function (e) { return e.path === file && e.type === "blob"; });
+      return entry && /^[0-9a-f]{40}$/.test(entry.sha) ? entry.sha : null;
+    }
+    var summary = oid("summary.json"), legacy = oid("bundle.json");
+    if (old && old.summary === summary && old.legacy === legacy) return old;
+    async function read(sha) {
+      var data = await gh(cfg, "/git/blobs/" + sha, null, null, signal);
+      if (!data.ok) throw new Error(apiError(data));
+      return decryptOne(cfg.key, await data.text());
+    }
+    var bundle = summary ? await read(summary) : null;
+    if (!bundle || bundle.kind !== "pa-summary-v1" || (bundle.legacy_sha || null) !== legacy) {
+      if (!legacy) throw new Error("仓库里还没有可读取的归档，请在电脑上点「立即同步」");
+      bundle = await read(legacy);
+    }
+    if (!bundle.snapshot) throw new Error("归档格式不支持，请更新客户端");
+    function link(file) { return { file: file, branch: branch, pairing: pairingId(cfg) }; }
+    if (bundle.kind === "pa-summary-v1") {
+      ["reports", "manuals"].forEach(function (key) {
+        bundle[key] = (bundle[key] || []).filter(function (item) { return item && resourceName(item.resource); })
+          .map(function (item) { return Object.assign({}, item, { source: link(item.resource) }); });
+      });
+      var searchFiles = Array.isArray(bundle.search) ? bundle.search : [bundle.search];
+      bundle.searchSources = searchFiles.filter(resourceName).map(link);
+    }
+    return { summary: summary, legacy: legacy, bundle: bundle };
+  }
+
+  async function fetchAll(cfg, previous, onProgress) {
+    var branches = cfg.branch ? [{ name: cfg.branch }] : await gh(cfg, "/branches?per_page=100").then(function (r) {
+      if (!r.ok) throw new Error(apiError(r));
+      return r.json();
     });
+    var names = branches.map(function (b) { return b.name; }).filter(function (n) { return /^dev-[\w.-]+$/.test(n); });
+    if (!names.length) throw new Error("仓库里还没有数据：在电脑托盘 App 的设置里点「立即同步」");
+    var entries = {}, failed = [], pending = names.length;
+    names.forEach(function (name) { if (previous[name]) entries[name] = previous[name]; });
+    await Promise.all(names.map(async function (name) {
+      try { entries[name] = await fetchArchive(cfg, name, previous[name]); }
+      catch (e) { failed.push(e); }
+      pending--;
+      if (pending && Object.keys(entries).length) onProgress(Object.assign({}, entries), pending);
+    }));
+    if (failed.length === names.length) throw failed[0];
+    return { entries: entries, failedCount: failed.length };
   }
 
   function decryptOne(keyB64, body) {
@@ -126,10 +169,6 @@
       b._device = env.device;
       return b;
     }, function () { throw new Error("解密失败：密钥不匹配，请重新配对"); });
-  }
-
-  function decryptAll(cfg, cache) {
-    return Promise.all(Object.keys(cache).map(function (k) { return decryptOne(cfg.key, cache[k].body); }));
   }
 
   // ---------- 多台电脑合并 ----------
@@ -230,9 +269,14 @@
       });
       s.repeats = (s.repeats || []).concat(o.repeats || []);
       base.prompts = (base.prompts || []).concat(b.prompts || []);
-      var have = {};
-      base.manuals.forEach(function (m) { have[m.project + "/" + m.name] = 1; });
-      (b.manuals || []).forEach(function (m) { if (!have[m.project + "/" + m.name]) base.manuals.push(m); });
+      base.searchSources = (base.searchSources || []).concat(b.searchSources || []);
+      var have = new Set((base.manuals || []).map(function (m) { return JSON.stringify([m.project, m.name]); }));
+      base.manuals = (base.manuals || []).concat((b.manuals || []).filter(function (m) {
+        var key = JSON.stringify([m.project, m.name]);
+        if (have.has(key)) return false;
+        have.add(key);
+        return true;
+      }));
     });
 
     s.days = Object.keys(byDay).sort().map(function (k) { return byDay[k]; });
@@ -565,19 +609,85 @@
     window.scrollTo(0, 0);
     history.pushState({ reader: 1 }, "");
   }
-  function closeDoc() { $("reader").hidden = true; $("main").hidden = false; $("tabs").hidden = false; }
+  async function latestArchive(ref) {
+    var cfg = load(CFG_KEY, null);
+    if (!cfg || pairingId(cfg) !== ref.pairing) throw new Error("同步资料已更换，请刷新后重试");
+    var entry = await fetchArchive(cfg, ref.branch, null);
+    if (!currentPairing(cfg)) throw new Error("同步资料已更换，请刷新后重试");
+    return entry.bundle;
+  }
 
-  var searchIndex = [];
+  var readerRequest = 0;
+  function closeDoc() { readerRequest++; $("reader").hidden = true; $("main").hidden = false; $("tabs").hidden = false; }
+  async function openArchiveDoc(title, item) {
+    var request = ++readerRequest;
+    if (!item.source) { openDoc(title, item.markdown); return; }
+    openDoc(title, "正在加载文档…");
+    try {
+      var data = await fetchResource(item.source, "pa-doc-v1");
+      if (!data && request === readerRequest) {
+        var latest = await latestArchive(item.source);
+        var selected = item.week != null
+          ? (latest.reports || []).find(function (r) { return r.week === item.week; })
+          : (latest.manuals || []).find(function (m) { return m.project === item.project && m.name === item.name; });
+        if (selected && request === readerRequest) data = selected.source ? await fetchResource(selected.source, "pa-doc-v1") : selected;
+      }
+      if (!data) throw new Error("文档已移除或仍在更新，请刷新总览后重试");
+      if (typeof data.markdown !== "string") throw new Error("文档格式不支持");
+      if (request === readerRequest) $("reader-body").innerHTML = markdown(data.markdown);
+    } catch (e) {
+      if (request === readerRequest) $("reader-body").textContent = "无法加载文档：" + e.message;
+    }
+  }
+
+  async function loadSearchGroup(refs) {
+    function pull(files) { return Promise.all(files.map(function (ref) { return fetchResource(ref, "pa-search-v1"); })); }
+    var chunks = await pull(refs);
+    if (chunks.some(function (chunk) { return !chunk; })) {
+      var latest = await latestArchive(refs[0]);
+      if (!latest.searchSources || !latest.searchSources.length) return latest.prompts || [];
+      chunks = await pull(latest.searchSources);
+    }
+    if (chunks.some(function (chunk) { return !chunk || !Array.isArray(chunk.prompts); })) throw new Error("搜索索引仍在更新或格式不支持");
+    return chunks.flatMap(function (chunk) { return chunk.prompts; });
+  }
+  var searchIndex = [], searchSources = [], searchBatch = null;
+  async function search() {
+    var query = ($("s-q").value || "").trim();
+    if (query.length < 2 || !searchSources.length) { renderSearch(); return; }
+    if (searchBatch) return searchBatch;
+    var byBranch = new Map();
+    searchSources.forEach(function (ref) {
+      if (!byBranch.has(ref.branch)) byBranch.set(ref.branch, []);
+      byBranch.get(ref.branch).push(ref);
+    });
+    var groups = Array.from(byBranch.values());
+    var batch = Promise.allSettled(groups.map(loadSearchGroup)).then(function (results) {
+      if (searchBatch !== batch) return;
+      searchSources = [];
+      results.forEach(function (result, i) {
+        if (result.status === "fulfilled") searchIndex = searchIndex.concat(result.value);
+        else searchSources = searchSources.concat(groups[i]);
+      });
+      renderSearch();
+      if (searchSources.length && ($("s-q").value || "").trim().length >= 2) {
+        $("s-results").appendChild(el("li", "empty", "部分搜索索引暂不可用，修改关键词可重试"));
+      }
+    }).finally(function () { if (searchBatch === batch) searchBatch = null; });
+    searchBatch = batch;
+    $("s-results").replaceChildren(el("li", "empty", "正在加载搜索索引…"));
+    return batch;
+  }
   function renderSearch() {
     var q = ($("s-q").value || "").trim().toLowerCase();
     var box = $("s-results");
     box.replaceChildren();
-    if (!searchIndex.length) {
-      box.appendChild(el("li", "empty", "这台电脑还没同步提示词索引（电脑端升级后同步一次即可）"));
+    if (q.length < 2) {
+      box.appendChild(el("li", "empty", "输入两个字以上搜索历史提示词"));
       return;
     }
-    if (q.length < 2) {
-      box.appendChild(el("li", "empty", "输入两个字以上，在 " + searchIndex.length + " 条历史提示词里搜"));
+    if (!searchIndex.length) {
+      box.appendChild(el("li", "empty", "这台电脑还没同步可搜索的提示词"));
       return;
     }
     var hit = searchIndex.filter(function (x) {
@@ -683,6 +793,8 @@
 
   function render(b) {
     searchIndex = (b.prompts || []).slice();
+    searchSources = b.searchSources || [];
+    searchBatch = null;
     var s = b.snapshot;
     var W = windows(s), t = W.since.today;
     kpis("t", W.today); kpis("w", W.week); kpis("m", W.month); kpis("y", W.year);
@@ -706,7 +818,7 @@
     renderShare(s);
     renderLoc(s);
     if (W.from === "agg") {          // 旧包：没有按天明细，只能用电脑端算好的那份
-      fill("t-clients", (s.clients || {}).today.filter(function (c) { return c.turns || c.total_tokens; }), clientRow, "今天还没有记录");
+      fill("t-clients", ((s.clients || {}).today || []).filter(function (c) { return c.turns || c.total_tokens; }), clientRow, "今天还没有记录");
     } else {
       fillClients("t-clients", W.today.clients, W.today.total_tokens, "今天还没有记录");
     }
@@ -728,13 +840,13 @@
     fill("reports", b.reports, function (r) {
       var li = el("li");
       li.appendChild(el("a", "grow", r.week + " 周报"));
-      li.onclick = function () { openDoc(r.week + " 周报", r.markdown); };
+      li.onclick = function () { return openArchiveDoc(r.week + " 周报", r); };
       return li;
     }, "还没有周报（每周一 09:00 在电脑上自动生成）");
     fill("manuals", b.manuals, function (m) {
       var li = el("li");
       li.appendChild(el("a", "grow", m.project + " · " + m.name));
-      li.onclick = function () { openDoc(m.project + " · " + m.name, m.markdown); };
+      li.onclick = function () { return openArchiveDoc(m.project + " · " + m.name, m); };
       return li;
     }, "还没有项目手册");
 
@@ -751,27 +863,59 @@
     $("refresh").hidden = !paired; $("unpair").hidden = !paired;
   }
 
+  var archiveEntries = {}, archivePairing = "", archiveRefresh = null, legacyCacheCleared = false;
   function refresh() {
-    var cfg = load(CFG_KEY, null);
-    showPaired(!!cfg);
+    var cfg = load(CFG_KEY, null), id = pairingId(cfg);
+    if (id !== archivePairing) {
+      archivePairing = id;
+      archiveEntries = {}; archiveRefresh = null;
+      searchIndex = []; searchSources = []; searchBatch = null;
+      closeDoc();
+    }
+    if ($("reader").hidden !== false || !cfg) showPaired(!!cfg);
     var live = refreshLive();
     if (!cfg) return live;
+    if (archiveRefresh) return archiveRefresh;
     $("refresh").disabled = true;
-    var cache = load(CACHE_KEY, {});
-    var fromCache = Object.keys(cache).length
-      ? decryptAll(cfg, cache).then(function (bs) { render(merge(bs)); }).catch(function () {})
-      : Promise.resolve();
-    return fromCache.then(function () { return fetchAll(cfg); })
-      .then(function (fresh) { return decryptAll(cfg, fresh); })
-      .then(function (bs) { render(merge(bs)); if (!/配对成功/.test($("banner").textContent)) banner(""); })
-      .catch(function (e) {
-        var offline = navigator.onLine === false || /fetch|network|Load failed/i.test(String(e.message));
-        banner(offline ? "离线：归档仅显示上次保存的数据" : e.message, !offline);
-      })
-      .then(function () { $("refresh").disabled = false; return live; });
+    function showEntries(fresh) {
+      var names = Object.keys(fresh);
+      if (names.length !== Object.keys(archiveEntries).length || names.some(function (name) { return fresh[name] !== archiveEntries[name]; })) {
+        render(merge(names.map(function (name) { return fresh[name].bundle; })));
+        archiveEntries = fresh;
+      }
+    }
+    var batch = fetchAll(cfg, archiveEntries, function (fresh, remaining) {
+      if (!currentPairing(cfg)) return;
+      showEntries(fresh);
+      banner("已显示可用数据，另有 " + remaining + " 台设备正在加载");
+    }).then(function (result) {
+      if (!currentPairing(cfg)) return;
+      showEntries(result.entries);
+      if (($("s-q").value || "").trim().length >= 2) search();
+      if (!legacyCacheCleared) {
+        try { localStorage.removeItem(CACHE_KEY); legacyCacheCleared = true; } catch (_) {}
+      }
+      var snapshots = Object.values(result.entries).map(function (entry) { return entry.bundle.snapshot; });
+      var aggregate = snapshots.filter(function (s) { return !Array.isArray(s.days) || !s.days.length; }).length;
+      var excluded = aggregate === snapshots.length ? Math.max(0, aggregate - 1) : aggregate;
+      var notices = [];
+      if (result.failedCount) notices.push(result.failedCount + " 台设备暂不可同步，已显示可用数据");
+      if (excluded) notices.push(excluded + " 台设备缺少分日明细，未计入今日至本年的汇总");
+      if (notices.length) banner(notices.join("；"));
+      else if (!/配对成功/.test($("banner").textContent)) banner("");
+    }).catch(function (e) {
+      if (!currentPairing(cfg)) return;
+      var offline = navigator.onLine === false || /fetch|network|Load failed/i.test(String(e.message));
+      var cached = Object.keys(archiveEntries).length > 0;
+      banner(offline ? (cached ? "网络不可用：显示本次打开后上次取得的归档" : "网络不可用：请联网后刷新归档") : e.message, !offline);
+    }).finally(function () {
+      if (archiveRefresh === batch) { archiveRefresh = null; $("refresh").disabled = false; }
+    });
+    archiveRefresh = batch;
+    return batch;
   }
 
-  $("s-q").addEventListener("input", renderSearch);
+  $("s-q").addEventListener("input", search);
   $("tabs").addEventListener("click", function (e) {
     var b = e.target.closest("button");
     if (!b) return;

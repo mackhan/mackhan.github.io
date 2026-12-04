@@ -1,6 +1,6 @@
-// 只缓存页面本身（离线也能打开）；数据由页面自己用 ETag 管，GitHub API 请求不经过缓存。
-var CACHE = "pa-shell-0.5.1";
-var SHELL = ["./", "index.html", "style.css?v=0.5.1", "app.js?v=0.5.1", "game.css?v=0.5.1", "idle-core.js?v=0.5.1", "live.js?v=0.5.1", "game-store.js?v=0.5.1", "game.js?v=0.5.1",
+// 只缓存页面外壳，GitHub 数据请求不经过 Service Worker。
+var CACHE = "pa-shell-0.5.2";
+var SHELL = ["./", "index.html", "style.css?v=0.5.2", "app.js?v=0.5.2", "game.css?v=0.5.2", "idle-core.js?v=0.5.2", "live.js?v=0.5.2", "game-store.js?v=0.5.2", "game.js?v=0.5.2",
              "manifest.webmanifest",
              "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
