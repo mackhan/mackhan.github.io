@@ -6,7 +6,7 @@
 // - 归档按打开和手动刷新拉取；实时状态只在页面前台每 30 秒轮询，支持 ETag。
 (function () {
   "use strict";
-  var VERSION = "0.5.3";
+  var VERSION = "0.5.4";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -139,25 +139,43 @@
   }
   async function fetchArchive(cfg, branch, old) {
     var signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined;
-    var r = await gh(cfg, "/git/trees/" + encodeURIComponent(branch), null, "application/vnd.github+json", signal);
-    if (!r.ok) throw new Error(apiError(r));
-    var tree = await r.json();
-    if (tree.truncated || !Array.isArray(tree.tree)) throw new Error("同步目录不完整");
-    function oid(file) {
-      var entry = tree.tree.find(function (e) { return e.path === file && e.type === "blob"; });
-      return entry && /^[0-9a-f]{40}$/.test(entry.sha) ? entry.sha : null;
-    }
-    var summary = oid("summary.json"), legacy = oid("bundle.json");
-    if (old && old.summary === summary && old.legacy === legacy) return old;
-    async function read(sha) {
-      var data = await gh(cfg, "/git/blobs/" + sha, null, null, signal);
-      if (!data.ok) throw new Error(apiError(data));
-      return decryptOne(cfg.key, await data.text());
-    }
-    var bundle = summary ? await read(summary) : null;
-    if (!bundle || bundle.kind !== "pa-summary-v1" || (bundle.legacy_sha || null) !== legacy) {
-      if (!legacy) throw new Error("仓库里还没有可读取的归档，请在电脑上点「立即同步」");
-      bundle = await read(legacy);
+    var summary = null, legacy = null, bundle = null;
+    if (cfg.token) {
+      var r = await gh(cfg, "/git/trees/" + encodeURIComponent(branch), null, "application/vnd.github+json", signal);
+      if (!r.ok) throw new Error(apiError(r));
+      var tree = await r.json();
+      if (tree.truncated || !Array.isArray(tree.tree)) throw new Error("同步目录不完整");
+      var oid = function (file) {
+        var entry = tree.tree.find(function (e) { return e.path === file && e.type === "blob"; });
+        return entry && /^[0-9a-f]{40}$/.test(entry.sha) ? entry.sha : null;
+      };
+      summary = oid("summary.json"); legacy = oid("bundle.json");
+      if (old && old.summary === summary && old.legacy === legacy) return old;
+      var read = async function (sha) {
+        var data = await gh(cfg, "/git/blobs/" + sha, null, null, signal);
+        if (!data.ok) throw new Error(apiError(data));
+        return decryptOne(cfg.key, await data.text());
+      };
+      bundle = summary ? await read(summary) : null;
+      if (!bundle || bundle.kind !== "pa-summary-v1" || (bundle.legacy_sha || null) !== legacy) {
+        if (!legacy) throw new Error("仓库里还没有可读取的归档，请在电脑上点「立即同步」");
+        bundle = await read(legacy);
+      }
+    } else {
+      // 公开仓库没有令牌：api.github.com 匿名调用会 403，只能直接读 raw 文件。
+      // 没有目录树就没有 blob 校验和，用文件正文做"是否变化"的依据。
+      var rawText = async function (file) {
+        var res = await raw(cfg, encodeURIComponent(branch), null, file);
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(apiError(res));
+        return res.text();
+      };
+      var sText = await rawText("summary.json");
+      var lText = sText ? null : await rawText("bundle.json");
+      if (!sText && !lText) throw new Error("仓库里还没有可读取的归档，请在电脑上点「立即同步」");
+      summary = sText || null; legacy = lText || null;
+      if (old && old.summary === summary && old.legacy === legacy) return old;
+      bundle = await decryptOne(cfg.key, sText || lText);
     }
     if (!bundle.snapshot) throw new Error("归档格式不支持，请更新客户端");
     function link(file) { return { file: file, branch: branch, pairing: pairingId(cfg) }; }

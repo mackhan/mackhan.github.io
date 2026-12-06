@@ -167,7 +167,7 @@ async function testSyntheticEnvelope() {
 }
 
 async function testArchiveWhenStorageIsFull() {
-  var pairing = JSON.stringify({ repo: "fixture/repo", token: "", key: fixtureKey, branch: "dev-a" });
+  var pairing = JSON.stringify({ repo: "fixture/repo", token: "fixture-not-a-real-token", key: fixtureKey, branch: "dev-a" });
   saved["pa.cfg"] = pairing;
   saved["pa.cache"] = "{}";
   sandbox.navigator.onLine = true;
@@ -213,7 +213,7 @@ async function testArchiveWhenStorageIsFull() {
   var start = calls.length;
   await ids.refresh.onclick();
   eq(element("t-tokens").textContent, "1234", "浏览器配额耗尽时首屏仍显示摘要");
-  eq(calls.slice(start).filter(c => !c[0].includes("live.json")).map(c => c[0].split("/").at(-1)), ["dev-a", firstSha], "首屏只读设备树和摘要，不下载整包、正文或搜索索引");
+  eq(calls.slice(start).filter(c => !c[0].includes("live.json") && !c[0].includes("/branches?")).map(c => c[0].split("/").at(-1)), ["dev-a", firstSha], "首屏只读设备树和摘要，不下载整包、正文或搜索索引");
   eq(archiveWrites, 0, "不会写入完整归档");
   eq(saved["pa.cache"], undefined, "确认在线可用后移除旧归档缓存");
   eq(saved["pa.cfg"], pairing, "配对不变");
@@ -251,7 +251,7 @@ async function testSlowLegacyDeviceDoesNotBlockOverview() {
     today_date: day, days: [{ day: day, total_tokens: 1234 }], last7: [] }, manuals: [], reports: [] }, "新版设备");
   var legacy = await seal({ built_at: day + "T01:00:00Z", snapshot: { today_date: day,
     today: { total_tokens: 100 }, last7: [], clients: { today: [] } }, manuals: [], reports: [] }, "旧版设备");
-  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "", key: fixtureKey });
+  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "fixture-not-a-real-token", key: fixtureKey });
   var finish;
   urlResponder = function (url) {
     if (url.includes("/live.json")) return response(404);
@@ -272,6 +272,30 @@ async function testSlowLegacyDeviceDoesNotBlockOverview() {
   ok(ids.banner.textContent.includes("未计入"), "口径不完整需明确标识");
 }
 
-testSyntheticEnvelope().then(transport).then(testArchiveWhenStorageIsFull).then(testSlowLegacyDeviceDoesNotBlockOverview).then(function () {
+async function testPublicRepoWithoutToken() {
+  var day = "2026-12-02";
+  var summary = await seal({ kind: "pa-summary-v1", built_at: day + "T02:00:00Z", snapshot: {
+    today_date: day, days: [{ day: day, total_tokens: 4321 }], last7: [] }, manuals: [], reports: [] }, "新版设备");
+  var legacy = await seal({ built_at: day + "T01:00:00Z", snapshot: { today_date: day,
+    days: [{ day: day, total_tokens: 777 }], last7: [] }, manuals: [], reports: [] }, "旧版设备");
+  saved["pa.cfg"] = JSON.stringify({ repo: "fixture/repo", token: "", key: fixtureKey, branch: "dev-a" });
+  var hasSummary = true;
+  urlResponder = function (url) {
+    if (url.includes("api.github.com")) return response(403);
+    if (url.includes("/live.json")) return response(404);
+    if (url.includes("/summary.json")) return hasSummary ? response(200, summary) : response(404);
+    if (url.includes("/bundle.json")) return response(200, legacy);
+    throw Error("意外请求 " + url);
+  };
+  var start = calls.length;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "4321", "公开仓库没有令牌时走 raw 读到摘要");
+  ok(!calls.slice(start).some(c => c[0].includes("api.github.com")), "没有令牌不碰 api.github.com");
+  hasSummary = false;
+  await ids.refresh.onclick();
+  eq(ids["t-tokens"].textContent, "777", "没有摘要时 raw 回退读整包");
+}
+
+testSyntheticEnvelope().then(transport).then(testArchiveWhenStorageIsFull).then(testSlowLegacyDeviceDoesNotBlockOverview).then(testPublicRepoWithoutToken).then(function () {
   console.log("live-sync: " + passed + " assertions passed");
 }).catch(function (e) { console.error(e); process.exit(1); });
