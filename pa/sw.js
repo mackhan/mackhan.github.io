@@ -1,6 +1,6 @@
 // 只缓存页面外壳，GitHub 数据请求不经过 Service Worker。
-var CACHE = "pa-shell-0.5.4";
-var SHELL = ["./", "index.html", "style.css?v=0.5.4", "app.js?v=0.5.4", "game.css?v=0.5.4", "idle-core.js?v=0.5.4", "live.js?v=0.5.4", "game-store.js?v=0.5.4", "game.js?v=0.5.4",
+var CACHE = "pa-shell-0.5.5";
+var SHELL = ["./", "index.html", "style.css?v=0.5.5", "app.js?v=0.5.5", "game.css?v=0.5.5", "idle-core.js?v=0.5.5", "live.js?v=0.5.5", "pair-backup.js?v=0.5.5", "game-store.js?v=0.5.5", "game.js?v=0.5.5",
              "manifest.webmanifest",
              "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
@@ -9,7 +9,7 @@ self.addEventListener("install", function (e) {
 });
 self.addEventListener("activate", function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(keys.filter(function (k) { return k !== CACHE && k !== "pa-pair"; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 self.addEventListener("fetch", function (e) {

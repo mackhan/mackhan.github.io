@@ -6,7 +6,7 @@
 // - 归档按打开和手动刷新拉取；实时状态只在页面前台每 30 秒轮询，支持 ETag。
 (function () {
   "use strict";
-  var VERSION = "0.5.4";
+  var VERSION = "0.5.5";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -48,6 +48,19 @@
   }
   function save(key, v) { localStorage.setItem(key, JSON.stringify(v)); }
 
+  // 配对信息的冗余备份（IndexedDB + Cache Storage）：localStorage 被系统清掉时用来恢复。
+  var backup = null;
+  try {
+    if (typeof window !== "undefined" && window.PaPairBackup) {
+      backup = window.PaPairBackup.create({
+        indexedDB: typeof indexedDB !== "undefined" ? indexedDB : null,
+        caches: typeof caches !== "undefined" ? caches : null,
+        Response: typeof Response !== "undefined" ? Response : null
+      });
+    }
+  } catch (_) { backup = null; }
+  function backupPairing(cfg) { if (backup && cfg) backup.save(cfg).catch(function () {}); }
+
   // ---------- 配对 ----------
   // 从一段文本里取配对信息并保存。文本可以是整条链接、只有「p=…」的片段，或夹在一段话里。
   // 返回 true / false，不负责提示（调用方按场景决定怎么说）。
@@ -56,9 +69,11 @@
     if (!m) return false;
     try {
       var p = JSON.parse(new TextDecoder().decode(b64ToBytes(m[1])));
-      if (!/^[\w.-]+\/[\w.-]+$/.test(p.r) || b64ToBytes(p.k).length !== 32) return false;
+      if (!/^[\w.-]+\/[\w.-]+$/.test(p.r) || /(^|\/)\.+(\/|$)/.test(p.r) || b64ToBytes(p.k).length !== 32) return false;
       // 令牌可以为空：仓库公开时直接读密文，不需要凭证。分支优先用二维码里带的。
-      save(CFG_KEY, { repo: p.r, token: p.t || "", key: p.k, branch: p.d || "" });
+      var cfg = { repo: p.r, token: p.t || "", key: p.k, branch: p.d || "" };
+      save(CFG_KEY, cfg);
+      backupPairing(cfg);
       localStorage.removeItem(CACHE_KEY);
       return true;
     } catch (e) {
@@ -953,7 +968,7 @@
       if (result.failedCount) notices.push(result.failedCount + " 台设备暂不可同步，已显示可用数据");
       if (excluded) notices.push(excluded + " 台设备缺少分日明细，未计入今日至本年的汇总");
       if (notices.length) banner(notices.join("；"));
-      else if (!/配对成功/.test($("banner").textContent)) banner("");
+      else if (!/配对成功|配对已恢复/.test($("banner").textContent)) banner("");
     }).catch(function (e) {
       if (!currentPairing(cfg)) return;
       var offline = navigator.onLine === false || /fetch|network|Load failed/i.test(String(e.message));
@@ -979,7 +994,10 @@
   $("unpair").onclick = function () {
     if (!confirm("解除配对会删除这台手机上保存的密钥和缓存数据，确定吗？")) return;
     localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY);
-    location.reload();
+    // 备份也要清掉，否则重开后又被恢复；最多等 1.5 秒，清不掉也不能卡住界面
+    var done = function () { location.reload(); };
+    if (!backup) return done();
+    Promise.race([backup.clear(), new Promise(function (r) { setTimeout(r, 1500); })]).then(done, done);
   };
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
   window.addEventListener("offline", function () { if (load(CFG_KEY, null)) applyLive("offline"); });
@@ -993,10 +1011,23 @@
   if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () {}); } catch (_) {} }
   readPairing();
   refresh();
+  // 备份与恢复：localStorage 有配对 → 补写备份（备份被清了也能自愈）；没有 → 尝试从备份恢复。
+  (function () {
+    var cur = load(CFG_KEY, null);
+    if (cur) return backupPairing(cur);
+    if (!backup) return;
+    backup.restore().then(function (cfg) {
+      if (!cfg || load(CFG_KEY, null)) return;
+      save(CFG_KEY, cfg);
+      banner("配对已恢复（从本机备份读回）");
+      refresh();
+    }).catch(function () {});
+  })();
 
   window.__pa = { markdown: markdown, merge: merge, decryptOne: decryptOne,   // 给自动化测试用
                   windows: windows, sumRange: sumRange, render: render, projectCard: projectCard };
   window.__pa.pairFromText = pairFromText;
+  window.__pa.backupReady = !!backup;
   window.__pa.liveAlerts = liveAlerts;
   window.__pa.renderLive = renderLive;
   window.__pa.applyLive = applyLive;
