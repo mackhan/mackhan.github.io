@@ -6,7 +6,7 @@
 // - 归档按打开和手动刷新拉取；实时状态只在页面前台每 30 秒轮询，支持 ETag。
 (function () {
   "use strict";
-  var VERSION = "0.5.2";
+  var VERSION = "0.5.3";
   var AAD = new TextEncoder().encode("prompt-archive/v1");   // 协议标识沿用旧名，与电脑端 sync.rs 一致
   var CFG_KEY = "pa.cfg", CACHE_KEY = "pa.cache";
   var $ = function (id) { return document.getElementById(id); };
@@ -49,20 +49,53 @@
   function save(key, v) { localStorage.setItem(key, JSON.stringify(v)); }
 
   // ---------- 配对 ----------
-  function readPairing() {
-    var m = /[#&]p=([A-Za-z0-9_-]+)/.exec(location.hash);
-    if (!m) return;
+  // 从一段文本里取配对信息并保存。文本可以是整条链接、只有「p=…」的片段，或夹在一段话里。
+  // 返回 true / false，不负责提示（调用方按场景决定怎么说）。
+  function pairFromText(text) {
+    var m = /(?:[#&?]|^|\s)p=([A-Za-z0-9_-]+)/.exec(String(text == null ? "" : text));
+    if (!m) return false;
     try {
       var p = JSON.parse(new TextDecoder().decode(b64ToBytes(m[1])));
-      if (!/^[\w.-]+\/[\w.-]+$/.test(p.r) || b64ToBytes(p.k).length !== 32) throw new Error("bad");
+      if (!/^[\w.-]+\/[\w.-]+$/.test(p.r) || b64ToBytes(p.k).length !== 32) return false;
       // 令牌可以为空：仓库公开时直接读密文，不需要凭证。分支优先用二维码里带的。
       save(CFG_KEY, { repo: p.r, token: p.t || "", key: p.k, branch: p.d || "" });
       localStorage.removeItem(CACHE_KEY);
-      banner("配对成功。建议现在「添加到主屏幕」，以后从桌面图标打开。");
+      return true;
     } catch (e) {
+      return false;
+    }
+  }
+
+  function readPairing() {
+    if (!/[#&]p=/.test(location.hash)) return;
+    if (pairFromText(location.hash)) {
+      // 网页应用（添加到主屏幕）与 Safari 的存储互相独立：这里配好的，主屏幕图标打开是空的。
+      banner("配对成功。若要用主屏幕图标打开，添加后需在图标里再配对一次（粘贴同一条配对链接）。");
+    } else {
       banner("配对链接无效，请在电脑上重新生成二维码", true);
     }
     history.replaceState(null, "", location.pathname + location.search);   // 抹掉地址栏里的密钥
+  }
+
+  // 配对页的手动入口：粘贴电脑上复制出来的配对链接。主屏幕图标没有 #p= 可读，只能走这里。
+  function pasteInto(box) {
+    if (!navigator.clipboard || !navigator.clipboard.readText) return Promise.resolve();
+    return navigator.clipboard.readText().then(function (t) { if (t) box.value = t; }).catch(function () {});
+  }
+  function bindPairForm() {
+    var box = $("pair-text"), go = $("pair-go"), paste = $("pair-paste");
+    if (!box || !go) return;
+    function submit() {
+      if (pairFromText(box.value)) {
+        box.value = "";
+        banner("配对成功");
+        refresh();
+      } else {
+        banner("配对链接无效：请在电脑上点「手机配对」重新复制整条链接", true);
+      }
+    }
+    go.onclick = submit;
+    if (paste) paste.onclick = function () { pasteInto(box); };
   }
 
   // ---------- 拉取与解密 ----------
@@ -937,11 +970,15 @@
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
   if (typeof setInterval === "function") setInterval(function () { if (!document.hidden) return refreshLive(); }, 30000);
+  bindPairForm();
+  // 申请持久存储：配对信息丢了用户只能重新配对，不让系统在空间紧张时顺手清掉。
+  if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () {}); } catch (_) {} }
   readPairing();
   refresh();
 
   window.__pa = { markdown: markdown, merge: merge, decryptOne: decryptOne,   // 给自动化测试用
                   windows: windows, sumRange: sumRange, render: render, projectCard: projectCard };
+  window.__pa.pairFromText = pairFromText;
   window.__pa.liveAlerts = liveAlerts;
   window.__pa.renderLive = renderLive;
   window.__pa.applyLive = applyLive;

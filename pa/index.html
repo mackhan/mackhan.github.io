@@ -15,8 +15,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.5.2">
-<link rel="stylesheet" href="game.css?v=0.5.2">
+<link rel="stylesheet" href="style.css?v=0.5.3">
+<link rel="stylesheet" href="game.css?v=0.5.3">
 <title>PromptLedger 提示词账本</title>
 </head>
 <body>
@@ -33,6 +33,9 @@
     <h1>还没有配对</h1>
     <p>在电脑上打开托盘 App → 设置 → 手机同步 → 「手机配对」，用手机相机扫二维码即可。</p>
     <p class="dim">数据在电脑上加密后才上传，解密密钥只在电脑和这台手机里，GitHub 上只有密文。</p>
+    <p>从主屏幕图标打开时没法扫码带参数：在电脑上点「复制配对链接」，发到这台设备后粘贴到下面。</p>
+    <textarea id="pair-text" rows="3" placeholder="粘贴配对链接" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <div class="pair-actions"><button type="button" id="pair-paste">从剪贴板粘贴</button> <button type="button" id="pair-go">配对</button></div>
   </section>
 
   <nav class="tabs" id="tabs" hidden>
@@ -167,10 +170,10 @@
     <span><a id="unpair" hidden>解除配对</a> <span id="version">v0.1.0</span></span>
   </footer>
 </div>
-<script src="idle-core.js?v=0.5.2"></script>
-<script src="live.js?v=0.5.2"></script>
-<script src="game-store.js?v=0.5.2"></script>
-<script src="game.js?v=0.5.2"></script>
-<script src="app.js?v=0.5.2"></script>
+<script src="idle-core.js?v=0.5.3"></script>
+<script src="live.js?v=0.5.3"></script>
+<script src="game-store.js?v=0.5.3"></script>
+<script src="game.js?v=0.5.3"></script>
+<script src="app.js?v=0.5.3"></script>
 </body>
 </html>

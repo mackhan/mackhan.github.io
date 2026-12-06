@@ -1,6 +1,6 @@
 // 只缓存页面外壳，GitHub 数据请求不经过 Service Worker。
-var CACHE = "pa-shell-0.5.2";
-var SHELL = ["./", "index.html", "style.css?v=0.5.2", "app.js?v=0.5.2", "game.css?v=0.5.2", "idle-core.js?v=0.5.2", "live.js?v=0.5.2", "game-store.js?v=0.5.2", "game.js?v=0.5.2",
+var CACHE = "pa-shell-0.5.3";
+var SHELL = ["./", "index.html", "style.css?v=0.5.3", "app.js?v=0.5.3", "game.css?v=0.5.3", "idle-core.js?v=0.5.3", "live.js?v=0.5.3", "game-store.js?v=0.5.3", "game.js?v=0.5.3",
              "manifest.webmanifest",
              "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
