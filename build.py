@@ -396,7 +396,7 @@ def load_changelogs(cdir, prods):
 def load_android_releases(root):
     source = os.path.join(root, "content", "android-releases")
     manifests = {}
-    apps = {"rokid-douyin": "com.mackhan.glassweb", "rokid-hongguo": "com.mackhan.rokid.hongguo"}
+    apps = {"rokid-douyin": "com.mackhan.glassweb", "rokid-hongguo": "com.mackhan.rokid.hongguo", "rokid-auralsync": "com.mackhan.auralsync.glass"}
     release_part = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
     release_url = rf"https://github\.com/mackhan/{release_part}/releases/download/{release_part}/{release_part}\.apk"
     for slug, package in apps.items():
